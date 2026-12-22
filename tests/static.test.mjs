@@ -4,6 +4,7 @@ import { readFileSync, existsSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import vm from 'node:vm';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (name) => readFileSync(path.join(root, name), 'utf8');
@@ -167,6 +168,36 @@ test('страница настроек объясняет помощника, �
   const background = read('background.js');
   assert.match(background, /chrome\.runtime\.onInstalled\.addListener/);
   assert.match(background, /openOptionsPage/);
+});
+
+test('background.js: onInstalled открывает настройки только при установке', () => {
+  const onMessage = [];
+  const onInstalled = [];
+  let openCalls = 0;
+  const chrome = {
+    runtime: {
+      onMessage: { addListener: (fn) => onMessage.push(fn) },
+      onInstalled: { addListener: (fn) => onInstalled.push(fn) },
+      openOptionsPage: () => {
+        openCalls += 1;
+        return Promise.resolve();
+      },
+    },
+    windows: { update: () => Promise.resolve() },
+    tabs: {
+      get: () => Promise.resolve({ active: true }),
+      update: () => Promise.resolve(),
+    },
+  };
+  vm.runInNewContext(read('background.js'), { chrome, Promise, setTimeout, String, console });
+  assert.equal(onMessage.length, 1);
+  assert.equal(onInstalled.length, 1);
+  for (const reason of ['update', 'chrome_update', 'shared_module_update', undefined]) {
+    onInstalled[0]({ reason });
+  }
+  assert.equal(openCalls, 0, 'не install — страницу настроек не открываем');
+  onInstalled[0]({ reason: 'install' });
+  assert.equal(openCalls, 1, 'при установке открывается страница настроек');
 });
 
 test('исходники помощника на месте, без сети и без прав администратора', () => {

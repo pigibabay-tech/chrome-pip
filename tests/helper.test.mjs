@@ -248,6 +248,51 @@ test('apply/rollback на нескольких профилях: бэкапы, �
   assert.match(rolledBackAgain.message, /Откатывать нечего/);
 });
 
+test('сортировка профилей: Default, Profile 2, Profile 10; каталоги без Preferences игнорируются', { skip }, () => {
+  const localAppData = newTempDir('sort');
+  writeProfile(localAppData, 'Google/Chrome/User Data', 'Default', makePrefs('absent', { name: 'Default' }));
+  writeProfile(localAppData, 'Google/Chrome/User Data', 'Profile 10', makePrefs('absent', { name: 'Profile 10' }));
+  writeProfile(localAppData, 'Google/Chrome/User Data', 'Profile 2', makePrefs('absent', { name: 'Profile 2' }));
+  mkdirSync(path.join(localAppData, 'Google/Chrome/User Data', 'Profile 3'), { recursive: true });
+  mkdirSync(path.join(localAppData, 'Google/Chrome/User Data', 'Guest Profile'), { recursive: true });
+
+  const status = runHelper(localAppData, 'status');
+  assert.equal(status.ok, true);
+  assert.deepEqual(status.profiles.map((p) => p.name), ['Default', 'Profile 2', 'Profile 10']);
+});
+
+test('откат при удалённом Preferences одного профиля: остальные восстановлены, состояние очищено', { skip }, () => {
+  const localAppData = newTempDir('missing-prefs');
+  const defaultFile = writeProfile(
+    localAppData,
+    'Google/Chrome/User Data',
+    'Default',
+    makePrefs('absent', { name: 'Default' }),
+  );
+  const originalDefault = readProfile(defaultFile);
+  const removedFile = writeProfile(
+    localAppData,
+    'Google/Chrome/User Data',
+    'Profile 1',
+    makePrefs(2, { name: 'Profile 1' }),
+  );
+  const statePath = path.join(localAppData, 'AutoPiP-Setup', 'state.json');
+
+  assert.equal(runHelper(localAppData, 'apply').ok, true);
+  rmSync(removedFile);
+
+  const rolledBack = runHelper(localAppData, 'rollback');
+  assert.equal(rolledBack.ok, true);
+  assert.equal(rolledBack.changed, 1);
+  assert.equal(rolledBack.rollbackAvailable, false);
+  assert.deepEqual(readProfile(defaultFile), originalDefault);
+  const state = JSON.parse(readFileSync(statePath, 'utf8'));
+  assert.deepEqual(Object.keys(state.profiles), [], 'запись удалённого профиля убрана из состояния');
+
+  const again = runHelper(localAppData, 'rollback', { expectedStatus: 5 });
+  assert.equal(again.errorCode, 5);
+});
+
 test('запущенный Chrome блокирует apply и rollback, ничего не меняя', { skip }, () => {
   const localAppData = newTempDir('running');
   const prefsFile = writeProfile(
