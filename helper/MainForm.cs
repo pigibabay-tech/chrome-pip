@@ -358,7 +358,7 @@ namespace AutoPiPHelper
 
             if (status.errors.Count > 0 && status.profiles.Count > 0)
             {
-                SetMessage("Не удалось прочитать часть профилей: " + status.errors[0], ErrorFore, ErrorBack);
+                SetMessage("Не удалось прочитать данные: " + status.errors[0], ErrorFore, ErrorBack);
             }
             else if (status.profiles.Count == 0)
             {

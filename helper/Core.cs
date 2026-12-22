@@ -265,7 +265,18 @@ namespace AutoPiPHelper
             result.command = command ?? "status";
             result.chromeRunning = IsChromeRunning();
             result.statePath = StatePath;
-            result.rollbackAvailable = HasRollbackEntries();
+            try
+            {
+                Dictionary<string, object> state;
+                Dictionary<string, object> entries;
+                LoadState(out state, out entries);
+                result.rollbackAvailable = entries.Count > 0;
+            }
+            catch (Exception ex)
+            {
+                result.rollbackAvailable = false;
+                result.errors.Add("Не удалось прочитать файл состояния помощника: " + ex.Message);
+            }
             PopulateProfiles(result);
             result.ok = result.errors.Count == 0;
             result.errorCode = result.ok ? CodeOk : CodeError;
@@ -338,9 +349,6 @@ namespace AutoPiPHelper
             if (IsChromeRunning())
                 return ChromeRunningResult("apply");
 
-            Dictionary<string, object> newEntries = new Dictionary<string, object>();
-            foreach (object o in entries.Values) newEntries[JsonUtil.NewSerializer().Serialize(o)] = o;
-
             List<ProfilePlan> toWrite = new List<ProfilePlan>();
             bool stateChanged = false;
             foreach (ProfilePlan plan in plans)
@@ -358,11 +366,17 @@ namespace AutoPiPHelper
                         plan.Skip = true;
                         continue;
                     }
+                    bool hadProfile = plan.Root.ContainsKey("profile");
+                    Dictionary<string, object> profileObj = JsonUtil.AsDict(JsonUtil.GetValue(plan.Root, "profile"));
+                    bool hadDefaultContentSettings = profileObj != null
+                        && profileObj.ContainsKey("default_content_setting_values");
                     Dictionary<string, object> entry = new Dictionary<string, object>();
                     entry["channel"] = plan.Profile.Channel;
                     entry["name"] = plan.Profile.Name;
                     entry["hadKey"] = plan.HasKey;
                     entry["previousValue"] = plan.HasKey ? plan.Value : null;
+                    entry["hadProfile"] = hadProfile;
+                    entry["hadDefaultContentSettings"] = hadDefaultContentSettings;
                     entry["appliedAt"] = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture);
                     entries[key] = entry;
                     stateChanged = true;
@@ -480,6 +494,10 @@ namespace AutoPiPHelper
                 plan.Entry = entry;
                 plan.HadKey = Convert.ToBoolean(entry["hadKey"], CultureInfo.InvariantCulture);
                 plan.PreviousValue = entry.ContainsKey("previousValue") ? entry["previousValue"] : null;
+                if (entry.ContainsKey("hadProfile"))
+                    plan.HadProfile = Convert.ToBoolean(entry["hadProfile"], CultureInfo.InvariantCulture);
+                if (entry.ContainsKey("hadDefaultContentSettings"))
+                    plan.HadDefaultContentSettings = Convert.ToBoolean(entry["hadDefaultContentSettings"], CultureInfo.InvariantCulture);
                 plan.Label = (entry.ContainsKey("channel") ? Convert.ToString(entry["channel"], CultureInfo.InvariantCulture) : "Chrome")
                     + " — " + (entry.ContainsKey("name") ? Convert.ToString(entry["name"], CultureInfo.InvariantCulture) : "Default");
                 try
@@ -519,6 +537,7 @@ namespace AutoPiPHelper
                             string backup = BackupPath(plan.PreferencesPath, plan.Label);
                             if (!string.IsNullOrEmpty(backup)) result.backups.Add(backup);
                             SetAutoPip(plan.Root, plan.PreviousValue);
+                            CleanupCreatedContainers(plan.Root, plan.HadProfile, plan.HadDefaultContentSettings);
                             JsonUtil.WriteAtomic(plan.PreferencesPath, plan.Root);
                             result.changed += 1;
                         }
@@ -530,6 +549,7 @@ namespace AutoPiPHelper
                             string backup = BackupPath(plan.PreferencesPath, plan.Label);
                             if (!string.IsNullOrEmpty(backup)) result.backups.Add(backup);
                             RemoveAutoPip(plan.Root);
+                            CleanupCreatedContainers(plan.Root, plan.HadProfile, plan.HadDefaultContentSettings);
                             JsonUtil.WriteAtomic(plan.PreferencesPath, plan.Root);
                             result.changed += 1;
                         }
@@ -586,13 +606,6 @@ namespace AutoPiPHelper
             result.profiles = status.profiles;
             result.rollbackAvailable = status.rollbackAvailable;
             result.chromeRunning = status.chromeRunning;
-            if (status.errors.Count > 0)
-            {
-                foreach (string e in status.errors)
-                {
-                    if (!result.errors.Contains(e)) result.errors.Add(e);
-                }
-            }
         }
 
         private void PopulateProfiles(SetupResult result)
@@ -615,6 +628,7 @@ namespace AutoPiPHelper
                 try
                 {
                     Dictionary<string, object> root = JsonUtil.ReadObject(profile.PreferencesPath);
+                    ValidateAutoPipStructure(root);
                     bool hasKey;
                     object value;
                     GetAutoPip(root, out hasKey, out value);
@@ -798,6 +812,27 @@ namespace AutoPiPHelper
             defaults.Remove("auto_picture_in_picture");
         }
 
+        private static void CleanupCreatedContainers(
+            Dictionary<string, object> root,
+            bool hadProfile,
+            bool hadDefaultContentSettings)
+        {
+            if (!hadDefaultContentSettings)
+            {
+                Dictionary<string, object> profile = JsonUtil.AsDict(JsonUtil.GetValue(root, "profile"));
+                if (profile != null)
+                {
+                    Dictionary<string, object> defaults = JsonUtil.AsDict(JsonUtil.GetValue(profile, "default_content_setting_values"));
+                    if (defaults != null && defaults.Count == 0) profile.Remove("default_content_setting_values");
+                }
+            }
+            if (!hadProfile)
+            {
+                Dictionary<string, object> profile = JsonUtil.AsDict(JsonUtil.GetValue(root, "profile"));
+                if (profile != null && profile.Count == 0) root.Remove("profile");
+            }
+        }
+
         private class ProfilePlan
         {
             public ChromeProfile Profile;
@@ -818,6 +853,8 @@ namespace AutoPiPHelper
             public Dictionary<string, object> Entry;
             public bool HadKey;
             public object PreviousValue;
+            public bool HadProfile = true;
+            public bool HadDefaultContentSettings = true;
             public bool CurrentHasKey;
             public object CurrentValue;
         }

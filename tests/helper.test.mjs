@@ -7,6 +7,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -461,6 +462,148 @@ test('нет профилей Chrome и повреждённый state.json', { 
   assert.equal(result.ok, false);
   assert.match(result.message, /состояни/i);
   assert.equal(readFileSync(prefsFile, 'utf8'), beforeText);
+});
+
+test('status валидирует структуру Preferences и повреждённый state.json', { skip }, () => {
+  const localAppData = newTempDir('status-errors');
+  const goodFile = writeProfile(
+    localAppData,
+    'Google/Chrome/User Data',
+    'Default',
+    makePrefs('absent', { name: 'Default' }),
+  );
+  const badFile = writeProfile(
+    localAppData,
+    'Google/Chrome/User Data',
+    'Profile 1',
+    { profile: 'не объект' },
+  );
+  const statusBadStructure = runHelper(localAppData, 'status', { expectedStatus: 1 });
+  assert.equal(statusBadStructure.ok, false);
+  assert.equal(statusBadStructure.errorCode, 1);
+  assert.equal(statusBadStructure.profiles.length, 2);
+  const badRow = statusBadStructure.profiles.find((p) => p.name === 'Profile 1');
+  const goodRow = statusBadStructure.profiles.find((p) => p.name === 'Default');
+  assert.ok(badRow && badRow.error.length > 0, 'ошибка структуры должна попасть в профиль');
+  assert.equal(goodRow && goodRow.error, '');
+  assert.ok(statusBadStructure.errors.length >= 1);
+
+  for (const stateText of [
+    '{битый',
+    JSON.stringify({ version: 1, profiles: [] }),
+    JSON.stringify({ version: 1, profiles: 'нет' }),
+    JSON.stringify([1, 2]),
+  ]) {
+    const local = newTempDir('status-state');
+    const prefsFile = writeProfile(local, 'Google/Chrome/User Data', 'Default', makePrefs('absent'));
+    const before = readFileSync(prefsFile, 'utf8');
+    mkdirSync(path.join(local, 'AutoPiP-Setup'), { recursive: true });
+    writeFileSync(path.join(local, 'AutoPiP-Setup', 'state.json'), stateText, 'utf8');
+    const status = runHelper(local, 'status', { expectedStatus: 1 });
+    assert.equal(status.ok, false, stateText);
+    assert.equal(status.errorCode, 1, stateText);
+    assert.ok(status.errors.length >= 1, stateText);
+    assert.equal(status.rollbackAvailable, false, stateText);
+    const applied = runHelper(local, 'apply', { expectedStatus: 1 });
+    assert.equal(applied.errorCode, 1, stateText);
+    assert.equal(readFileSync(prefsFile, 'utf8'), before, stateText);
+  }
+  assert.ok(existsSync(goodFile) && existsSync(badFile));
+});
+
+test('rollback при удалении всех Preferences отслеживаемых профилей проходит успешно', { skip }, () => {
+  const localAppData = newTempDir('all-missing');
+  const file1 = writeProfile(localAppData, 'Google/Chrome/User Data', 'Default', makePrefs('absent'));
+  const file2 = writeProfile(localAppData, 'Google/Chrome/User Data', 'Profile 1', makePrefs(2));
+  const statePath = path.join(localAppData, 'AutoPiP-Setup', 'state.json');
+  assert.equal(runHelper(localAppData, 'apply').ok, true);
+  const backupsBefore = readdirSync(path.join(localAppData, 'AutoPiP-Setup', 'backups')).length;
+  rmSync(file1);
+  rmSync(file2);
+
+  const rolledBack = runHelper(localAppData, 'rollback');
+  assert.equal(rolledBack.ok, true);
+  assert.equal(rolledBack.errorCode, 0);
+  assert.equal(rolledBack.changed, 0);
+  assert.equal(rolledBack.backups.length, 0);
+  assert.equal(rolledBack.rollbackAvailable, false);
+  assert.deepEqual(rolledBack.errors, []);
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(statePath, 'utf8')).profiles), []);
+  assert.equal(readdirSync(path.join(localAppData, 'AutoPiP-Setup', 'backups')).length, backupsBefore);
+
+  const again = runHelper(localAppData, 'rollback', { expectedStatus: 5 });
+  assert.equal(again.errorCode, 5);
+});
+
+test('rollback минимального Preferences убирает созданные пустые контейнеры', { skip }, () => {
+  for (const initial of [
+    {},
+    { profile: { name: 'X' } },
+    { profile: { name: 'X', default_content_setting_values: {} }, other: 1 },
+  ]) {
+    const localAppData = newTempDir('minimal');
+    const file = writeProfile(localAppData, 'Google/Chrome/User Data', 'Default', initial);
+    const applied = runHelper(localAppData, 'apply');
+    assert.equal(applied.ok, true, JSON.stringify(initial));
+    assert.equal(applied.changed, 1);
+    assert.equal(readProfile(file).profile.default_content_setting_values.auto_picture_in_picture, 1);
+
+    const rolledBack = runHelper(localAppData, 'rollback');
+    assert.equal(rolledBack.ok, true, JSON.stringify(initial));
+    assert.equal(rolledBack.changed, 1);
+    assert.deepEqual(readProfile(file), initial, `после отката структура должна совпасть: ${JSON.stringify(initial)}`);
+  }
+});
+
+test('приоритет тестовых хуков Chrome и JSON в stdout без --result', { skip }, () => {
+  const localAppData = newTempDir('hooks-stdout');
+  writeProfile(localAppData, 'Google/Chrome/User Data', 'Default', makePrefs('absent', { name: 'Проверка' }));
+  const flag = path.join(newTempDir('hook-flag'), 'chrome-running');
+  writeFileSync(flag, '', 'utf8');
+
+  const statusSkip = runHelper(localAppData, 'status', { extra: ['--chrome-running-file', flag] });
+  assert.equal(statusSkip.chromeRunning, false, '--skip-chrome-check сильнее файла');
+  const statusFlag = runHelper(localAppData, 'status', {
+    skipChromeCheck: false,
+    extra: ['--chrome-running-file', flag],
+  });
+  assert.equal(statusFlag.chromeRunning, true);
+  const statusForce = runHelper(localAppData, 'status', {
+    extra: ['--force-chrome-running', '--chrome-running-file', flag],
+  });
+  assert.equal(statusForce.chromeRunning, true, '--force-chrome-running сильнее skip');
+
+  const run = spawnSync(
+    exePath,
+    ['--cli', '--command', 'status', '--local-appdata', localAppData, '--skip-chrome-check'],
+    { encoding: 'utf8', windowsHide: true, timeout: 30000 },
+  );
+  assert.equal(run.status, 0, run.stderr);
+  const stdoutJson = JSON.parse(run.stdout);
+  assert.equal(stdoutJson.ok, true);
+  assert.equal(stdoutJson.profiles.length, 1);
+  const runUnknown = spawnSync(
+    exePath,
+    ['--cli', '--command', 'неизвестная', '--local-appdata', localAppData, '--skip-chrome-check'],
+    { encoding: 'utf8', windowsHide: true, timeout: 30000 },
+  );
+  assert.equal(runUnknown.status, 2);
+  const unknownJson = JSON.parse(runUnknown.stdout);
+  assert.match(unknownJson.message, /Неизвестная команда/, 'stdout должен быть в UTF-8');
+});
+
+test('ошибка создания бэкапа не переписывает Preferences', { skip }, () => {
+  const localAppData = newTempDir('backup-fail');
+  const file = writeProfile(localAppData, 'Google/Chrome/User Data', 'Default', makePrefs('absent'));
+  const before = readFileSync(file, 'utf8');
+  mkdirSync(path.join(localAppData, 'AutoPiP-Setup'), { recursive: true });
+  writeFileSync(path.join(localAppData, 'AutoPiP-Setup', 'backups'), 'занято файлом', 'utf8');
+
+  const result = runHelper(localAppData, 'apply', { expectedStatus: 1 });
+  assert.equal(result.ok, false);
+  assert.equal(result.errorCode, 1);
+  assert.ok(result.errors.length >= 1);
+  assert.equal(readFileSync(file, 'utf8'), before);
 });
 
 test('неизвестная CLI-команда завершается кодом 2 и пишет JSON', { skip }, () => {

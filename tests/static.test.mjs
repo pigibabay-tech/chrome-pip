@@ -14,7 +14,7 @@ test('manifest: MV3, Chrome 136+, базовые поля', () => {
   assert.equal(manifest.manifest_version, 3);
   assert.equal(manifest.minimum_chrome_version, '136');
   assert.match(manifest.name, /\S/);
-  assert.match(manifest.version, /^\d+\.\d+\.\d+$/);
+  assert.equal(manifest.version, '0.2.0');
   assert.match(manifest.description, /\S/);
   assert.deepEqual(manifest.permissions, ['storage']);
   assert.ok(!manifest.host_permissions, 'лишнее host_permissions не нужно: хватает content_scripts');
@@ -198,6 +198,168 @@ test('background.js: onInstalled открывает настройки толь�
   assert.equal(openCalls, 0, 'не install — страницу настроек не открываем');
   onInstalled[0]({ reason: 'install' });
   assert.equal(openCalls, 1, 'при установке открывается страница настроек');
+});
+
+test('settings.js: значения по умолчанию, сохранение и синхронизация', async () => {
+  const loadSettings = async (initialStore) => {
+    const controls = {};
+    for (const id of ['enabled', 'hoverButton', 'modeCustom', 'modeNative', 'openOptions']) {
+      const listeners = {};
+      controls[id] = {
+        id,
+        checked: false,
+        listeners,
+        addEventListener: (type, fn) => {
+          listeners[type] = listeners[type] || [];
+          listeners[type].push(fn);
+        },
+      };
+    }
+    const store = { ...initialStore };
+    const onChanged = [];
+    let openOptionsCalls = 0;
+    let getCalls = 0;
+    const chrome = {
+      storage: {
+        local: {
+          get: (defaults) => {
+            getCalls += 1;
+            return Promise.resolve({ ...defaults, ...store });
+          },
+          set: (patch) => {
+            Object.assign(store, patch);
+            return Promise.resolve();
+          },
+        },
+        onChanged: { addListener: (fn) => onChanged.push(fn) },
+      },
+      runtime: {
+        openOptionsPage: () => {
+          openOptionsCalls += 1;
+        },
+      },
+    };
+    const document = { getElementById: (id) => controls[id] || null };
+    vm.runInNewContext(read('settings.js'), { chrome, document, Promise, console });
+    await new Promise((resolve) => setImmediate(resolve));
+    return {
+      controls,
+      store,
+      onChanged,
+      openOptionsCount: () => openOptionsCalls,
+      getCount: () => getCalls,
+    };
+  };
+
+  const defaultsRun = await loadSettings({});
+  assert.equal(defaultsRun.controls.enabled.checked, true);
+  assert.equal(defaultsRun.controls.hoverButton.checked, true);
+  assert.equal(defaultsRun.controls.modeCustom.checked, true);
+  assert.equal(defaultsRun.controls.modeNative.checked, false);
+
+  const storedRun = await loadSettings({ enabled: false, hoverButton: false, mode: 'native' });
+  assert.equal(storedRun.controls.enabled.checked, false);
+  assert.equal(storedRun.controls.hoverButton.checked, false);
+  assert.equal(storedRun.controls.modeNative.checked, true);
+  assert.equal(storedRun.controls.modeCustom.checked, false);
+
+  storedRun.controls.enabled.listeners.change[0]({ target: { checked: true } });
+  storedRun.controls.hoverButton.listeners.change[0]({ target: { checked: true } });
+  storedRun.controls.modeNative.listeners.change[0]({ target: { checked: true } });
+  assert.equal(storedRun.store.mode, 'native');
+  storedRun.controls.modeCustom.listeners.change[0]({ target: { checked: true } });
+  assert.deepEqual(storedRun.store, { enabled: true, hoverButton: true, mode: 'custom' });
+
+  const getsBefore = storedRun.getCount();
+  storedRun.onChanged[0]({ enabled: { newValue: false } }, 'sync');
+  await Promise.resolve();
+  assert.equal(storedRun.getCount(), getsBefore, 'sync не должен перерисовывать');
+  storedRun.controls.enabled.checked = false;
+  storedRun.onChanged[0]({ enabled: { newValue: true } }, 'local');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(storedRun.getCount(), getsBefore + 1);
+  assert.equal(storedRun.controls.enabled.checked, true);
+
+  storedRun.controls.openOptions.listeners.click[0]();
+  assert.equal(storedRun.openOptionsCount(), 1);
+});
+
+test('background.js: tab-active, focus-tab и ретраи', async () => {
+  const onMessage = [];
+  const onInstalled = [];
+  const calls = { windows: [], tabsUpdate: [], timers: [], tabsGet: [] };
+  let tabGetImpl = () => Promise.resolve({ active: true });
+  let windowUpdateImpl = () => Promise.resolve();
+  const chrome = {
+    runtime: {
+      onMessage: { addListener: (fn) => onMessage.push(fn) },
+      onInstalled: { addListener: (fn) => onInstalled.push(fn) },
+      openOptionsPage: () => Promise.resolve(),
+    },
+    windows: {
+      update: (id, options) => {
+        calls.windows.push([id, options]);
+        return windowUpdateImpl();
+      },
+    },
+    tabs: {
+      get: (id) => {
+        calls.tabsGet.push(id);
+        return tabGetImpl();
+      },
+      update: (id, options) => {
+        calls.tabsUpdate.push([id, options]);
+        return Promise.resolve();
+      },
+    },
+  };
+  const context = vm.createContext({
+    chrome,
+    Promise,
+    String,
+    console,
+    setTimeout: (fn, ms) => calls.timers.push({ fn, ms }),
+  });
+  vm.runInContext(read('background.js'), context);
+  assert.equal(onMessage.length, 1);
+  assert.equal(onInstalled.length, 1);
+  const handler = onMessage[0];
+
+  let response;
+  assert.equal(handler({ type: 'tab-active' }, { tab: { id: 5 } }, (r) => { response = r; }), true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(response.active, true);
+  assert.deepEqual(calls.tabsGet, [5]);
+
+  tabGetImpl = () => Promise.resolve({ active: false });
+  response = undefined;
+  handler({ type: 'tab-active' }, { tab: { id: 6 } }, (r) => { response = r; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(response.active, false);
+
+  tabGetImpl = () => Promise.reject(new Error('нет вкладки'));
+  response = undefined;
+  handler({ type: 'tab-active' }, { tab: { id: 7 } }, (r) => { response = r; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(response.active, true);
+
+  let attempts = 0;
+  windowUpdateImpl = () => {
+    attempts += 1;
+    if (attempts === 1) return Promise.reject(new Error('Tabs cannot be edited right now'));
+    return Promise.resolve();
+  };
+  handler({ type: 'focus-tab' }, { tab: { id: 5, windowId: 7 } }, () => {});
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(attempts, 1);
+  assert.equal(calls.timers.length, 1);
+  assert.equal(calls.timers[0].ms, 120);
+  calls.timers[0].fn();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(attempts, 2);
+  assert.equal(calls.tabsUpdate.length, 1);
+  assert.equal(calls.tabsUpdate[0][0], 5);
+  assert.equal(calls.tabsUpdate[0][1].active, true);
 });
 
 test('исходники помощника на месте, без сети и без прав администратора', () => {

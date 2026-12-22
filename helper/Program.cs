@@ -91,7 +91,19 @@ namespace AutoPiPHelper
             string json = JsonUtil.NewSerializer().Serialize(result);
             if (string.IsNullOrEmpty(resultPath))
             {
-                Console.WriteLine(json);
+                try
+                {
+                    byte[] bytes = new UTF8Encoding(false).GetBytes(json + Environment.NewLine);
+                    using (Stream stdout = Console.OpenStandardOutput())
+                    {
+                        stdout.Write(bytes, 0, bytes.Length);
+                        stdout.Flush();
+                    }
+                }
+                catch
+                {
+                    Console.WriteLine(json);
+                }
             }
             else
             {
