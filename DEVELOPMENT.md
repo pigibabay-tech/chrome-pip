@@ -37,8 +37,9 @@ navigator.mediaSession.setActionHandler('enterpictureinpicture', (details) => { 
 | `manifest.json` | MV3, разрешение только `storage`; `<all_urls>` — только в `matches` content-скриптов (двух миров) |
 | `pip.js` | MAIN world, `document_start`: перехват `MediaSession.prototype.setActionHandler`, свой обработчик авто-PiP, выбор видео, Document PiP с контролами, нативный fallback, кнопка ⧉ |
 | `bridge.js` | ISOLATED world, `document_start`: мост `postMessage` ↔ `chrome.runtime` / `chrome.storage.local` |
-| `background.js` | Service worker: `tab-active` (активна ли вкладка отправителя) и `focus-tab` (вернуть на вкладку) |
-| `settings.js`, `popup.html`, `options.html`, `ui.css` | Настройки: `enabled`, `hoverButton`, `mode` (`custom`/`native`), сохранение размера в `pipSize` |
+| `background.js` | Service worker: `tab-active` (активна ли вкладка отправителя) и `focus-tab` (вернуть на вкладку); при установке расширения открывает страницу настроек с напутствием |
+| `settings.js`, `popup.html`, `options.html`, `ui.css` | Настройки: `enabled`, `hoverButton`, `mode` (`custom`/`native`), сохранение размера в `pipSize`; в `options.html` — блок-напутствие по помощнику |
+| `helper/Core.cs`, `MainForm.cs`, `Program.cs`, `app.manifest`, `app.ico`, `build.ps1` | Помощник `AutoPiP-Setup.exe`: включение/откат общего разрешения авто-PiP в профилях Chrome, окно без консоли, CLI для тестов |
 | `icons/` | Иконки 16/48/128 PNG |
 
 ### Мост и сообщения
@@ -166,6 +167,60 @@ MAIN world не имеет доступа к `chrome.*`, поэтому `pip.js`
   `getState()`); открыть PiP или отправить команду расширению через него нельзя
   (см. «Поверхность для страницы»).
 
+## Помощник `AutoPiP-Setup.exe`
+
+Chrome не даёт расширению менять общее разрешение «Автоматический переход в картинку в картинку»: API `chrome.contentSettings` такого типа не содержит, политики для него нет, а установка unpacked-расширения и `--load-extension` в обычном Chrome доступны только вручную/через Chrome for Testing. Поэтому в релизном архиве рядом с расширением лежит отдельный помощник `helper\AutoPiP-Setup.exe` (Windows, окно WinForms, без консоли и без прав администратора).
+
+### Что он меняет
+
+- Находит профили в `%LOCALAPPDATA%`: `Google\Chrome\User Data`, `Google\Chrome Beta\User Data`, `Google\Chrome Dev\User Data`, `Google\Chrome SxS\User Data`, `Chromium\User Data`; в каждом — `Default` и `Profile *` с существующим `Preferences`. Профили сортируются: `Default`, затем по номеру `Profile N`.
+- Включает `profile.default_content_setting_values.auto_picture_in_picture = 1` (ALLOW) — это то же разрешение, которое Chrome выдаёт сайту, но сразу для всех сайтов во всех профилях.
+- Если ключ уже равен `1`, профиль не переписывается и не попадает в откат — помощник не присваивает пользовательскую настройку. Если ключа не было или стояло другое значение (например `2` — блок), профиль записывается в откат: `hadKey` / `previousValue`.
+- Откат возвращает `previousValue` или удаляет ключ, если его не было; остальные записи `Preferences` не трогаются (исключения сайтов, настройки браузера и т. д. остаются).
+- Перед записью проверяет, что `profile` и `profile.default_content_setting_values` — объекты (если присутствуют), и читает все профили. Ошибка чтения/валидации до записи — не меняется ничего. Ошибка записи в одном профиле не отменяет уже записанные, но состояние для отката сохраняется.
+- Запись атомарная: `Preferences.autopip.tmp` → `File.Replace` (fallback — копирование), UTF-8 без BOM; исходный `Preferences` может быть с BOM/пробелами — это допустимо, Chrome читает компактный JSON.
+
+### Защита от запущенного Chrome, бэкапы, состояние
+
+- Если запущен любой процесс `chrome`, `chrome_proxy` или `chromium`, `apply`/`rollback` возвращают код `3` и ничего не пишут. Проверка повторяется после чтения профилей, непосредственно перед записью. Окно помощника запоминает отложенное действие и по таймеру (800 мс) применяет его само, когда Chrome полностью закрыт; пользователь видит «Готово». Между проверкой и записью остаётся небольшое окно гонки — Chrome нельзя открывать, пока в окне не появилось «Готово».
+- Перед каждой записью создаётся точная копия `Preferences` в `%LOCALAPPDATA%\AutoPiP-Setup\backups\Preferences_<канал>_<профиль>_<время>.json`. Если бэкап не удался, профиль не переписывается. Бэкапы содержат настройки браузера и лежат локально.
+- Состояние для отката — `%LOCALAPPDATA%\AutoPiP-Setup\state.json`: `version` и `profiles` (ключ — абсолютный путь к `Preferences`, значения — `channel`, `name`, `hadKey`, `previousValue`, `appliedAt`). Если запись профиля удалена, откат просто убирает её из состояния. Повреждённый `state.json` — ошибка чтения, файлы профилей не трогаются.
+- Сеть не используется; помощник пишет только `Preferences`, бэкапы и `state.json`, а по кнопке открывает папку бэкапов в Проводнике. `app.manifest`: `asInvoker`, `dpiAware`, Windows 10/11; `app.ico` собран из иконок расширения 16/48/128.
+
+### Окно и CLI
+
+`MainForm.cs` — окно с объяснением, статусом Chrome, состоянием разрешения/отката, списком профилей, кнопками «Применить», «Откатить», «Обновить», «Закрыть» и ссылкой на папку бэкапов. Таймер опрашивает только запущен ли Chrome; полное чтение профилей — по событиям. Иконка окна берётся из exe.
+
+`Program.cs` без аргументов запускает WinForms, а с `--cli` (или `--command`) работает как консольный инструмент для тестов:
+
+```text
+AutoPiP-Setup.exe --cli --command status|apply|rollback
+  --local-appdata <каталог> --result <файл.json>
+  [--skip-chrome-check] [--force-chrome-running]
+  [--chrome-running-file <файл>]
+```
+
+Коды выхода: `0` — успех, `1` — ошибка, `2` — неизвестная команда, `3` — Chrome запущен, `4` — профили не найдены, `5` — откатывать нечего. `--skip-chrome-check`, `--force-chrome-running` и `--chrome-running-file` (Chrome считается запущенным, пока существует файл) — только тестовые хуки; GUI принимает `--local-appdata` и `--chrome-running-file` для стендовых проверок, в обычном запуске они не задаются. Тестовая сборка — тот же самый `dist\AutoPiP-Setup.exe`, просто запущенный с `--cli`; результат пишется в JSON (юникод, `profiles`, `errors`, `backups`, `statePath`, `changed`, `rollbackAvailable`, `chromeRunning`).
+
+### Сборка
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File helper\build.ps1
+```
+
+Используется встроенный `csc.exe` .NET Framework 4.8 (`%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe`, fallback — `Framework`), C# 5, без Visual Studio и SDK. На выходе — `dist\AutoPiP-Setup.exe` (winexe, иконка, манифест), скрипт печатает размер и SHA-256 (хеш считается через `System.Security.Cryptography.SHA256`, без зависимости от модулей PowerShell). В git `.exe` не хранится (`dist/` в `.gitignore`).
+
+### Проверка помощника
+
+`tests/helper.test.mjs` сам запускает `helper\build.ps1`, затем гоняет собранный exe через CLI на временных каталогах `%TEMP%` (реальный профиль и запущенный Chrome не затрагиваются; на не-Windows тесты пропускаются):
+
+- apply/rollback на четырёх профилях (Chrome Default/Profile 1/Profile 2, Chrome Beta Default): бэкапы, сохранение остальных полей (юникод, вложенность, числа), идемпотентность, «уже включено» не попадает в откат;
+- запущенный Chrome (`--force-chrome-running` и `--chrome-running-file`) блокирует apply и rollback, файлы не меняются; после исчезновения файла-флага команды снова проходят;
+- битый JSON и неверная структура `Preferences` — ни один профиль не меняется, состояние/бэкапы не создаются;
+- нет профилей, повреждённый `state.json`, неизвестная команда.
+
+Живой прогон окна — скриптом на временном `--local-appdata`: окно WinForms запускается, кнопки нажимаются через Win32-сообщения, проверяются «Применить» и «Откатить»; отдельно с `--chrome-running-file` проверен отложенный сценарий — «Применить» при существующем файле-флаге показывает «Chrome ещё открыт…», после удаления файла таймер сам включает разрешение и показывает «Готово!», так же для отката. Автотестами проверяется ядро через тот же exe. Дополнительно вручную проверялся round-trip на копии настоящего `Preferences` Chrome 159 (~131 КБ): apply ставит `1`, rollback возвращает JSON без семантических отличий.
+
 ## Проверки
 
 ```powershell
@@ -173,8 +228,11 @@ node --test tests/*.test.mjs
 ```
 
 Статические тесты проверяют грубые инварианты: манифест, наличие файлов и иконок,
-синтаксис скриптов, метки моста, id настроек и отсутствие внешних запросов/ссылок;
-поведенческую семантику проверяют живой тест и расширенный приёмный набор.
+синтаксис скриптов, метки моста, id настроек и отсутствие внешних запросов/ссылок,
+напутствие по помощнику и отсутствие сети/прав администратора у помощника;
+`tests/helper.test.mjs` проверяет сборку и поведение `AutoPiP-Setup.exe` на временных
+профилях; поведенческую семантику расширения проверяют живой тест и расширенный
+приёмный набор.
 
 ### Живая проверка (headless, без окон на экране)
 

@@ -96,3 +96,18 @@ button.link {
   font: inherit;
   text-decoration: underline;
 }
+
+body.options code {
+  font-family: ui-monospace, Consolas, monospace;
+  background: rgba(127, 127, 127, .14);
+  border-radius: 4px;
+  padding: 1px 4px;
+}
+
+.steps {
+  margin: 8px 0;
+  padding-left: 22px;
+}
+.steps li + li { margin-top: 4px; }
+.block .hint + .steps { margin-top: 6px; }
+.block .steps + .hint { margin-bottom: 0; }

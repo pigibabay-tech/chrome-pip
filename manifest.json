@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Auto PiP",
   "short_name": "Auto PiP",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Автоматический PiP при переходе на другую вкладку: своё окно с кнопками play/pause, перемоткой, звуком и скоростью.",
   "minimum_chrome_version": "136",
   "icons": {

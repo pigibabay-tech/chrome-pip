@@ -157,6 +157,42 @@ test('в коде расширения нет внешних сетевых за
   assert.doesNotMatch(css, /@import/i, 'ui.css: @import');
 });
 
+test('страница настроек объясняет помощника, а установка открывает её', () => {
+  const options = read('options.html');
+  for (const text of ['AutoPiP-Setup.exe', 'Применить', 'Откатить', 'helper']) {
+    assert.ok(options.includes(text), `options.html: ${text}`);
+  }
+  const popup = read('popup.html');
+  assert.match(popup, /помощник/i);
+  const background = read('background.js');
+  assert.match(background, /chrome\.runtime\.onInstalled\.addListener/);
+  assert.match(background, /openOptionsPage/);
+});
+
+test('исходники помощника на месте, без сети и без прав администратора', () => {
+  for (const file of [
+    'helper/Core.cs',
+    'helper/MainForm.cs',
+    'helper/Program.cs',
+    'helper/app.manifest',
+    'helper/app.ico',
+    'helper/build.ps1',
+  ]) {
+    assert.ok(existsSync(path.join(root, file)), `нет файла: ${file}`);
+    assert.ok(statSync(path.join(root, file)).size > 0, `пустой файл: ${file}`);
+  }
+  for (const file of ['helper/Core.cs', 'helper/MainForm.cs', 'helper/Program.cs']) {
+    const src = read(file);
+    assert.doesNotMatch(src, /HttpClient|WebClient|WebRequest|HttpWebRequest|Socket|TcpClient/i, `${file}: сеть`);
+  }
+  const manifest = read('helper/app.manifest');
+  assert.match(manifest, /requestedExecutionLevel level="asInvoker"/);
+  assert.doesNotMatch(manifest, /requireAdministrator/i);
+  const build = read('helper/build.ps1');
+  assert.match(build, /\/target:winexe/);
+  assert.match(build, /AutoPiP-Setup\.exe/);
+});
+
 test('README и служебные файлы на месте', () => {
   for (const file of ['README.md', 'DEVELOPMENT.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md']) {
     assert.ok(existsSync(path.join(root, file)), file);
@@ -164,5 +200,6 @@ test('README и служебные файлы на месте', () => {
   const readme = read('README.md');
   assert.match(readme, /Chrome 136/);
   assert.match(readme, /Разрешить/);
+  assert.match(readme, /AutoPiP-Setup\.exe/);
   assert.doesNotMatch(readme, /https?:\/\/(?:vk|youtube)\.com\/(?:watch|video)/i, 'личные ссылки');
 });

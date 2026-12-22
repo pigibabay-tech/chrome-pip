@@ -37,3 +37,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   return undefined;
 });
+
+// При установке расширения сразу открываем страницу с настройками и
+// напутствием по помощнику (только при установке, не при каждом запуске).
+chrome.runtime.onInstalled.addListener((details) => {
+  if (!details || details.reason !== 'install') return;
+  try {
+    Promise.resolve(chrome.runtime.openOptionsPage()).catch(() => {});
+  } catch (_) {}
+});
