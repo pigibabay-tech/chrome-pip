@@ -288,6 +288,11 @@ namespace AutoPiPHelper
                 chromeStatusLabel.Text = "Chrome: запущен — полностью закройте все окна Chrome";
                 chromeStatusLabel.ForeColor = WarnColor;
             }
+            else if (status.chromeBackground)
+            {
+                chromeStatusLabel.Text = "Chrome: работает в фоне (без окон) — помощник закроет его сам";
+                chromeStatusLabel.ForeColor = InfoFore;
+            }
             else
             {
                 chromeStatusLabel.Text = "Chrome: закрыт";
@@ -382,6 +387,10 @@ namespace AutoPiPHelper
                 else if (status.chromeRunning)
                 {
                     SetMessage("Полностью закройте Chrome и нажмите «Применить» — помощник включит авто-PiP для всех сайтов.", InfoFore, InfoBack);
+                }
+                else if (status.chromeBackground)
+                {
+                    SetMessage("Chrome работает в фоне (без окон). Нажмите «Применить» — помощник сам закроет фоновый Chrome и включит авто-PiP для всех сайтов.", InfoFore, InfoBack);
                 }
                 else
                 {

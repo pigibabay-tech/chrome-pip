@@ -4,6 +4,7 @@
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -13,7 +14,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -604,6 +605,46 @@ test('ошибка создания бэкапа не переписывает P
   assert.equal(result.errorCode, 1);
   assert.ok(result.errors.length >= 1);
   assert.equal(readFileSync(file, 'utf8'), before);
+});
+
+test('фоновый Chrome без окон: статус «в фоне», apply закрывает его и применяет', { skip }, async () => {
+  const localAppData = newTempDir('bg-chrome');
+  const prefsFile = writeProfile(
+    localAppData,
+    'Google/Chrome/User Data',
+    'Default',
+    makePrefs('absent', { name: 'Background' }),
+  );
+  const dummyDir = newTempDir('bg-dummy');
+  const dummyExe = path.join(dummyDir, 'chrome.exe');
+  const systemRoot = process.env.SystemRoot || 'C:\\Windows';
+  copyFileSync(path.join(systemRoot, 'System32', 'ping.exe'), dummyExe);
+  const child = spawn(dummyExe, ['-n', '60', '127.0.0.1'], { windowsHide: true, stdio: 'ignore' });
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(child.exitCode, null, 'тестовый фоновый chrome.exe должен работать');
+    const extra = ['--background-test-pid', String(child.pid)];
+
+    const status = runHelper(localAppData, 'status', { skipChromeCheck: false, extra });
+    assert.equal(status.ok, true);
+    assert.equal(status.chromeRunning, false);
+    assert.equal(status.chromeBackground, true);
+
+    const applied = runHelper(localAppData, 'apply', { skipChromeCheck: false, extra });
+    assert.equal(applied.ok, true);
+    assert.equal(applied.errorCode, 0);
+    assert.equal(applied.changed, 1);
+    assert.equal(applied.chromeBackground, false);
+    assert.equal(readProfile(prefsFile).profile.default_content_setting_values.auto_picture_in_picture, 1);
+
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.notEqual(child.exitCode, null, 'фоновый процесс должен быть закрыт помощником');
+    const after = runHelper(localAppData, 'status', { skipChromeCheck: false, extra });
+    assert.equal(after.chromeRunning, false);
+    assert.equal(after.chromeBackground, false);
+  } finally {
+    if (child.exitCode === null) child.kill();
+  }
 });
 
 test('неизвестная CLI-команда завершается кодом 2 и пишет JSON', { skip }, () => {

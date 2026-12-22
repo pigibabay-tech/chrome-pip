@@ -40,6 +40,7 @@ $compilerArgs = @(
   "/warn:4",
   "/r:System.dll",
   "/r:System.Drawing.dll",
+  "/r:System.Management.dll",
   "/r:System.Windows.Forms.dll",
   "/r:System.Web.Extensions.dll",
   "/out:$out"

@@ -183,7 +183,8 @@ Chrome не даёт расширению менять общее разреше
 
 ### Защита от запущенного Chrome, бэкапы, состояние
 
-- Если запущен любой процесс `chrome`, `chrome_proxy` или `chromium`, `apply`/`rollback` возвращают код `3` и ничего не пишут. Проверка повторяется после чтения профилей, непосредственно перед записью. Окно помощника запоминает отложенное действие и по таймеру (800 мс) применяет его само, когда Chrome полностью закрыт; пользователь видит «Готово». Между проверкой и записью остаётся небольшое окно гонки — Chrome нельзя открывать, пока в окне не появилось «Готово».
+- Если запущен любой процесс `chrome`, `chrome_proxy` или `chromium` с видимым окном — `apply`/`rollback` возвращают код `3` и ничего не пишут. Проверка повторяется после чтения профилей, непосредственно перед записью. Окно помощника запоминает отложенное действие и по таймеру (800 мс) применяет его само, когда Chrome полностью закрыт; пользователь видит «Готово».
+- **Фоновый Chrome без окон.** Если у Chrome нет видимых окон, но остались фоновые процессы (например, автозапуск с `--no-startup-window` или фоновые приложения Chrome), запись в `Preferences` при живом процессе бесполезна — Chrome перезаписывает файл из памяти при выходе. Помощник в обычном запуске (без тестовых хуков и `--local-appdata`) сам находит такие процессы через WMI, завершает дерево фонового браузера, ждёт выхода и только потом пишет настройку; в статусе показывается «Chrome работает в фоне (без окон) — помощник закроет его сам» (`chromeBackground: true` в JSON). Не трогаются Chrome for Testing/headless, экземпляры с `--user-data-dir` и пути во временной папке. При запуске с тестовыми хуками или `--local-appdata` авто-закрытие отключено, чтобы тесты не задевали реальный Chrome; тестовый хук `--background-test-pid <pid>` имитирует фоновый Chrome на указанном процессе. Между проверкой и записью остаётся небольшое окно гонки — Chrome нельзя открывать, пока в окне не появилось «Готово».
 - Перед каждой записью создаётся точная копия `Preferences` в `%LOCALAPPDATA%\AutoPiP-Setup\backups\Preferences_<канал>_<профиль>_<время>.json`. Если бэкап не удался, профиль не переписывается. Бэкапы содержат настройки браузера и лежат локально.
 - Состояние для отката — `%LOCALAPPDATA%\AutoPiP-Setup\state.json`: `version` и `profiles` (ключ — абсолютный путь к `Preferences`, значения — `channel`, `name`, `hadKey`, `previousValue`, `hadProfile`, `hadDefaultContentSettings`, `appliedAt`; старые записи без двух последних полей считаются как «контейнеры были»). Если запись профиля удалена, откат просто убирает её из состояния; успешный откат не считается ошибкой, даже если не осталось ни одного профиля. Повреждённый `state.json` — ошибка чтения (код `1`), файлы профилей не трогаются.
 - Сеть не используется; помощник пишет только `Preferences`, бэкапы и `state.json`, а по кнопке открывает папку бэкапов в Проводнике. `app.manifest`: `asInvoker`, `dpiAware`, Windows 10/11; `app.ico` собран из иконок расширения 16/48/128.
@@ -199,9 +200,10 @@ AutoPiP-Setup.exe --cli --command status|apply|rollback
   --local-appdata <каталог> --result <файл.json>
   [--skip-chrome-check] [--force-chrome-running]
   [--chrome-running-file <файл>]
+  [--background-test-pid <pid>]
 ```
 
-Коды выхода: `0` — успех, `1` — ошибка, `2` — неизвестная команда, `3` — Chrome запущен, `4` — профили не найдены, `5` — откатывать нечего. `--skip-chrome-check`, `--force-chrome-running` и `--chrome-running-file` (Chrome считается запущенным, пока существует файл) — только тестовые хуки; GUI принимает `--local-appdata` и `--chrome-running-file` для стендовых проверок, в обычном запуске они не задаются. Тестовая сборка — тот же самый `dist\AutoPiP-Setup.exe`, просто запущенный с `--cli`; результат пишется в JSON (юникод, `profiles`, `errors`, `backups`, `statePath`, `changed`, `rollbackAvailable`, `chromeRunning`). Без `--result` тот же JSON печатается в stdout в UTF-8 (для разбора надёжнее `--result`).
+Коды выхода: `0` — успех, `1` — ошибка, `2` — неизвестная команда, `3` — Chrome запущен, `4` — профили не найдены, `5` — откатывать нечего. `--skip-chrome-check`, `--force-chrome-running`, `--chrome-running-file` (Chrome считается запущенным, пока существует файл) и `--background-test-pid` (фоновый Chrome без окон на указанном процессе) — только тестовые хуки; GUI принимает `--local-appdata`, `--chrome-running-file` и `--background-test-pid` для стендовых проверок, в обычном запуске они не задаются. Авто-закрытие фонового Chrome работает только без `--local-appdata` и тестовых хуков. Тестовая сборка — тот же самый `dist\AutoPiP-Setup.exe`, просто запущенный с `--cli`; результат пишется в JSON (юникод, `profiles`, `errors`, `backups`, `statePath`, `changed`, `rollbackAvailable`, `chromeRunning`, `chromeBackground`). Без `--result` тот же JSON печатается в stdout в UTF-8 (для разбора надёжнее `--result`).
 
 ### Сборка
 
@@ -209,7 +211,7 @@ AutoPiP-Setup.exe --cli --command status|apply|rollback
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File helper\build.ps1
 ```
 
-Используется встроенный `csc.exe` .NET Framework 4.8 (`%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe`, fallback — `Framework`), C# 5, без Visual Studio и SDK. На выходе — `dist\AutoPiP-Setup.exe` (winexe, иконка, манифест), скрипт печатает размер и SHA-256 (хеш считается через `System.Security.Cryptography.SHA256`, без зависимости от модулей PowerShell). В git `.exe` не хранится (`dist/` в `.gitignore`).
+Используется встроенный `csc.exe` .NET Framework 4.8 (`%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe`, fallback — `Framework`), C# 5, без Visual Studio и SDK; ссылки — `System`, `System.Drawing`, `System.Management` (WMI для фонового Chrome), `System.Windows.Forms`, `System.Web.Extensions`. На выходе — `dist\AutoPiP-Setup.exe` (winexe, иконка, манифест), скрипт печатает размер и SHA-256 (хеш считается через `System.Security.Cryptography.SHA256`, без зависимости от модулей PowerShell). В git `.exe` не хранится (`dist/` в `.gitignore`).
 
 ### Проверка помощника
 
@@ -223,6 +225,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File helper\build.ps1
 - `status` с неверной структурой `Preferences` и с повреждённым/структурно неверным `state.json` (код `1`);
 - минимальные `Preferences` (`{}` и без `default_content_setting_values`): откат убирает созданные пустые контейнеры;
 - приоритет хуков Chrome, JSON в stdout без `--result` (UTF-8), ошибка создания бэкапа (файл не переписывается);
+- фоновый Chrome без окон (`--background-test-pid` на тестовом процессе): статус `chromeBackground=true`, `apply` закрывает только фоновый процесс и записывает настройку;
 - нет профилей, неизвестная команда.
 
 Живой прогон окна — скриптом на временном `--local-appdata`: окно WinForms запускается, кнопки нажимаются через Win32-сообщения, проверяются «Применить» и «Откатить»; отдельно с `--chrome-running-file` проверен отложенный сценарий — «Применить» при существующем файле-флаге показывает «Chrome ещё открыт…», после удаления файла таймер сам включает разрешение и показывает «Готово!», так же для отката. Автотестами проверяется ядро через тот же exe. Дополнительно вручную проверялся round-trip на копии настоящего `Preferences` Chrome 159 (~131 КБ): apply ставит `1`, rollback возвращает JSON без семантических отличий.

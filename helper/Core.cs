@@ -8,7 +8,10 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Management;
+using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Web.Script.Serialization;
 
 namespace AutoPiPHelper
@@ -20,6 +23,7 @@ namespace AutoPiPHelper
         public string command { get; set; }
         public string message { get; set; }
         public bool chromeRunning { get; set; }
+        public bool chromeBackground { get; set; }
         public bool rollbackAvailable { get; set; }
         public int changed { get; set; }
         public string statePath { get; set; }
@@ -218,18 +222,64 @@ namespace AutoPiPHelper
         private readonly bool skipChromeCheck;
         private readonly bool forceChromeRunning;
         private readonly string chromeRunningFile;
+        private readonly bool allowBackgroundClose;
+        private readonly int backgroundTestPid;
 
         public HelperService(string localAppData, bool skipChromeCheck, bool forceChromeRunning)
-            : this(localAppData, skipChromeCheck, forceChromeRunning, null)
+            : this(localAppData, skipChromeCheck, forceChromeRunning, null, false, 0)
         {
         }
 
         public HelperService(string localAppData, bool skipChromeCheck, bool forceChromeRunning, string chromeRunningFile)
+            : this(localAppData, skipChromeCheck, forceChromeRunning, chromeRunningFile, false, 0)
+        {
+        }
+
+        public HelperService(
+            string localAppData,
+            bool skipChromeCheck,
+            bool forceChromeRunning,
+            string chromeRunningFile,
+            bool allowBackgroundClose,
+            int backgroundTestPid)
         {
             this.localAppData = localAppData;
             this.skipChromeCheck = skipChromeCheck;
             this.forceChromeRunning = forceChromeRunning;
             this.chromeRunningFile = chromeRunningFile;
+            this.allowBackgroundClose = allowBackgroundClose;
+            this.backgroundTestPid = backgroundTestPid;
+        }
+
+        private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+        private class ChromeProcItem
+        {
+            public int Pid;
+            public int ParentPid;
+            public string Path;
+            public string CommandLine;
+        }
+
+        private class ChromeScan
+        {
+            public List<ChromeProcItem> Processes = new List<ChromeProcItem>();
+            public HashSet<int> AllPids = new HashSet<int>();
+            public HashSet<int> KillPids = new HashSet<int>();
+            public bool VisibleWindow;
+            public bool HasClosableRoots;
         }
 
         public string LocalAppData { get { return localAppData; } }
@@ -242,6 +292,13 @@ namespace AutoPiPHelper
             if (forceChromeRunning) return true;
             if (skipChromeCheck) return false;
             if (!string.IsNullOrEmpty(chromeRunningFile)) return File.Exists(chromeRunningFile);
+            if (backgroundTestPid > 0) return TestProcessHasVisibleWindow(backgroundTestPid);
+            if (allowBackgroundClose) return HasVisibleChromeWindow();
+            return HasAnyChromeProcess();
+        }
+
+        private static bool HasAnyChromeProcess()
+        {
             string[] names = new string[] { "chrome", "chrome_proxy", "chromium" };
             foreach (string name in names)
             {
@@ -259,11 +316,52 @@ namespace AutoPiPHelper
             return false;
         }
 
+        private static bool HasVisibleChromeWindow()
+        {
+            string[] names = new string[] { "chrome", "chrome_proxy", "chromium" };
+            foreach (string name in names)
+            {
+                Process[] processes;
+                try { processes = Process.GetProcessesByName(name); }
+                catch { continue; }
+                foreach (Process p in processes)
+                {
+                    try
+                    {
+                        if (p.MainWindowHandle != IntPtr.Zero) return true;
+                    }
+                    catch { }
+                    finally { p.Dispose(); }
+                }
+            }
+            return false;
+        }
+
+        private static bool TestProcessHasVisibleWindow(int pid)
+        {
+            try
+            {
+                using (Process p = Process.GetProcessById(pid))
+                    return !p.HasExited && p.MainWindowHandle != IntPtr.Zero;
+            }
+            catch { return false; }
+        }
+
         public SetupResult GetStatus(string command)
         {
             SetupResult result = new SetupResult();
             result.command = command ?? "status";
             result.chromeRunning = IsChromeRunning();
+            if (allowBackgroundClose && !result.chromeRunning)
+            {
+                ChromeScan scan = ScanChromeProcesses();
+                if (scan == null)
+                    result.chromeRunning = HasAnyChromeProcess();
+                else if (scan.VisibleWindow)
+                    result.chromeRunning = true;
+                else if (scan.HasClosableRoots)
+                    result.chromeBackground = true;
+            }
             result.statePath = StatePath;
             try
             {
@@ -284,10 +382,252 @@ namespace AutoPiPHelper
             return result;
         }
 
+        private SetupResult EnsureChromeReady(string command)
+        {
+            if (IsChromeRunning()) return ChromeRunningResult(command);
+            if (!allowBackgroundClose) return null;
+            if (skipChromeCheck || forceChromeRunning || !string.IsNullOrEmpty(chromeRunningFile)) return null;
+            ChromeScan scan = ScanChromeProcesses();
+            if (scan == null)
+            {
+                if (backgroundTestPid > 0 || HasAnyChromeProcess())
+                    return ChromeCloseFailedResult(command, "Не удалось проверить процессы Chrome" + (string.IsNullOrEmpty(lastScanError) ? "." : ": " + lastScanError + ".") + " Повторите попытку.");
+                return null;
+            }
+            if (scan.VisibleWindow) return ChromeRunningResult(command);
+            if (!scan.HasClosableRoots) return null;
+            return CloseBackgroundChrome(scan, command);
+        }
+
+        private SetupResult CloseBackgroundChrome(ChromeScan initial, string command)
+        {
+            HashSet<int> toKill = new HashSet<int>(initial.KillPids);
+            DateTime deadline = DateTime.UtcNow.AddSeconds(8);
+            while (true)
+            {
+                ChromeScan current = ScanChromeProcesses();
+                if (current == null)
+                    return ChromeCloseFailedResult(command, "Не удалось проверить процессы Chrome" + (string.IsNullOrEmpty(lastScanError) ? "." : ": " + lastScanError + ".") + " Повторите попытку.");
+                if (current.VisibleWindow) return ChromeRunningResult(command);
+                foreach (int pid in current.KillPids) toKill.Add(pid);
+                foreach (int pid in toKill)
+                {
+                    try
+                    {
+                        using (Process p = Process.GetProcessById(pid))
+                        {
+                            if (!p.HasExited) p.Kill();
+                        }
+                    }
+                    catch { }
+                }
+                Thread.Sleep(150);
+                current = ScanChromeProcesses();
+                if (current == null)
+                    return ChromeCloseFailedResult(command, "Не удалось проверить процессы Chrome" + (string.IsNullOrEmpty(lastScanError) ? "." : ": " + lastScanError + ".") + " Повторите попытку.");
+                if (current.VisibleWindow) return ChromeRunningResult(command);
+                bool anyAlive = false;
+                foreach (int pid in toKill)
+                {
+                    if (current.AllPids.Contains(pid)) { anyAlive = true; break; }
+                }
+                if (!anyAlive && !current.HasClosableRoots)
+                {
+                    Thread.Sleep(150);
+                    return null;
+                }
+                if (DateTime.UtcNow >= deadline)
+                    return ChromeCloseFailedResult(command, "Chrome работает в фоне (без окон), но не удалось его закрыть. Завершите Chrome через диспетчер задач и повторите.");
+            }
+        }
+
+        private SetupResult ChromeCloseFailedResult(string command, string message)
+        {
+            SetupResult result = GetStatus(command);
+            result.ok = false;
+            result.errorCode = CodeError;
+            result.command = command;
+            result.message = message;
+            return result;
+        }
+
+        private string lastScanError = "";
+
+        private List<ChromeProcItem> QueryChromeProcessesViaWmi()
+        {
+            List<ChromeProcItem> all = new List<ChromeProcItem>();
+            using (ManagementObjectSearcher searcher = new ManagementObjectSearcher(
+                "SELECT ProcessId, ParentProcessId, ExecutablePath, CommandLine FROM Win32_Process WHERE Name='chrome.exe' OR Name='chrome_proxy.exe' OR Name='chromium.exe'"))
+            using (ManagementObjectCollection results = searcher.Get())
+            {
+                foreach (ManagementObject obj in results)
+                {
+                    try
+                    {
+                        object pidObj = obj["ProcessId"];
+                        if (pidObj == null) continue;
+                        ChromeProcItem item = new ChromeProcItem();
+                        item.Pid = Convert.ToInt32(pidObj, CultureInfo.InvariantCulture);
+                        object ppidObj = obj["ParentProcessId"];
+                        item.ParentPid = ppidObj == null ? 0 : Convert.ToInt32(ppidObj, CultureInfo.InvariantCulture);
+                        item.Path = obj["ExecutablePath"] as string;
+                        item.CommandLine = obj["CommandLine"] as string;
+                        all.Add(item);
+                    }
+                    catch { }
+                }
+            }
+            return all;
+        }
+
+        private ChromeScan ScanChromeProcesses()
+        {
+            lastScanError = "";
+            List<ChromeProcItem> all = null;
+            string queryError = null;
+            Thread worker = new Thread(delegate()
+            {
+                try { all = QueryChromeProcessesViaWmi(); }
+                catch (Exception ex) { queryError = ex.Message; }
+            });
+            worker.IsBackground = true;
+            try { worker.SetApartmentState(ApartmentState.MTA); } catch { }
+            worker.Start();
+            if (!worker.Join(6000))
+            {
+                lastScanError = "превышено время проверки процессов";
+                return null;
+            }
+            if (all == null)
+            {
+                lastScanError = string.IsNullOrEmpty(queryError) ? "не удалось получить список процессов" : queryError;
+                return null;
+            }
+
+            List<ChromeProcItem> items = all;
+            HashSet<int> rootPids = new HashSet<int>();
+            if (backgroundTestPid > 0)
+            {
+                Dictionary<int, ChromeProcItem> byPid = new Dictionary<int, ChromeProcItem>();
+                foreach (ChromeProcItem item in all) byPid[item.Pid] = item;
+                if (!byPid.ContainsKey(backgroundTestPid))
+                {
+                    items = new List<ChromeProcItem>();
+                }
+                else
+                {
+                    HashSet<int> keep = new HashSet<int>();
+                    keep.Add(backgroundTestPid);
+                    bool changed = true;
+                    while (changed)
+                    {
+                        changed = false;
+                        foreach (ChromeProcItem item in all)
+                        {
+                            if (!keep.Contains(item.Pid) && keep.Contains(item.ParentPid))
+                            {
+                                keep.Add(item.Pid);
+                                changed = true;
+                            }
+                        }
+                    }
+                    List<ChromeProcItem> filtered = new List<ChromeProcItem>();
+                    foreach (ChromeProcItem item in all)
+                        if (keep.Contains(item.Pid)) filtered.Add(item);
+                    items = filtered;
+                    rootPids.Add(backgroundTestPid);
+                }
+            }
+            else
+            {
+                foreach (ChromeProcItem item in items)
+                {
+                    if (IsClosableChromeRoot(item)) rootPids.Add(item.Pid);
+                }
+            }
+
+            ChromeScan scan = new ChromeScan();
+            scan.Processes = items;
+            foreach (ChromeProcItem item in items) scan.AllPids.Add(item.Pid);
+            scan.HasClosableRoots = rootPids.Count > 0;
+            scan.VisibleWindow = HasVisibleChromeWindowForPids(scan.AllPids);
+            if (scan.HasClosableRoots)
+            {
+                foreach (int root in rootPids) scan.KillPids.Add(root);
+                bool changed = true;
+                while (changed)
+                {
+                    changed = false;
+                    foreach (ChromeProcItem item in items)
+                    {
+                        if (!scan.KillPids.Contains(item.Pid) && scan.KillPids.Contains(item.ParentPid))
+                        {
+                            scan.KillPids.Add(item.Pid);
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            return scan;
+        }
+
+        private static bool IsClosableChromeRoot(ChromeProcItem item)
+        {
+            if (item == null || string.IsNullOrEmpty(item.Path) || string.IsNullOrEmpty(item.CommandLine))
+                return false;
+            if (IsUnderTemp(item.Path)) return false;
+            string cmd = item.CommandLine;
+            if (cmd.IndexOf("--type=", StringComparison.OrdinalIgnoreCase) >= 0) return false;
+            if (cmd.IndexOf("--headless", StringComparison.OrdinalIgnoreCase) >= 0) return false;
+            if (cmd.IndexOf("--user-data-dir", StringComparison.OrdinalIgnoreCase) >= 0) return false;
+            return true;
+        }
+
+        private static bool IsUnderTemp(string path)
+        {
+            try
+            {
+                string temp = Path.GetTempPath().TrimEnd('\\').ToLowerInvariant();
+                string full = Path.GetFullPath(path).TrimEnd('\\').ToLowerInvariant();
+                return full == temp || full.StartsWith(temp + "\\");
+            }
+            catch { return true; }
+        }
+
+        private static bool HasVisibleChromeWindowForPids(HashSet<int> pids)
+        {
+            if (pids == null || pids.Count == 0) return false;
+            bool visible = false;
+            try
+            {
+                EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
+                {
+                    try
+                    {
+                        if (!IsWindowVisible(hWnd)) return true;
+                        uint pid;
+                        GetWindowThreadProcessId(hWnd, out pid);
+                        if (!pids.Contains((int)pid)) return true;
+                        StringBuilder cls = new StringBuilder(256);
+                        GetClassName(hWnd, cls, cls.Capacity);
+                        if (cls.ToString().StartsWith("Chrome_", StringComparison.OrdinalIgnoreCase))
+                        {
+                            visible = true;
+                            return false;
+                        }
+                    }
+                    catch { }
+                    return true;
+                }, IntPtr.Zero);
+            }
+            catch { }
+            return visible;
+        }
+
         public SetupResult Apply()
         {
-            if (IsChromeRunning())
-                return ChromeRunningResult("apply");
+            SetupResult busy = EnsureChromeReady("apply");
+            if (busy != null) return busy;
 
             SetupResult result = new SetupResult();
             result.command = "apply";
@@ -346,8 +686,8 @@ namespace AutoPiPHelper
                 result.message = "Не удалось прочитать настройки Chrome — ничего не изменено. " + string.Join("; ", result.errors.ToArray());
                 return result;
             }
-            if (IsChromeRunning())
-                return ChromeRunningResult("apply");
+            busy = EnsureChromeReady("apply");
+            if (busy != null) return busy;
 
             List<ProfilePlan> toWrite = new List<ProfilePlan>();
             bool stateChanged = false;
@@ -440,8 +780,8 @@ namespace AutoPiPHelper
 
         public SetupResult Rollback()
         {
-            if (IsChromeRunning())
-                return ChromeRunningResult("rollback");
+            SetupResult busy = EnsureChromeReady("rollback");
+            if (busy != null) return busy;
 
             SetupResult result = new SetupResult();
             result.command = "rollback";
@@ -523,8 +863,8 @@ namespace AutoPiPHelper
                 result.message = "Не удалось прочитать настройки Chrome — ничего не изменено. " + string.Join("; ", result.errors.ToArray());
                 return result;
             }
-            if (IsChromeRunning())
-                return ChromeRunningResult("rollback");
+            busy = EnsureChromeReady("rollback");
+            if (busy != null) return busy;
 
             foreach (RollbackPlan plan in plans)
             {
@@ -596,6 +936,7 @@ namespace AutoPiPHelper
             result.errorCode = CodeChromeRunning;
             result.command = command;
             result.chromeRunning = true;
+            result.chromeBackground = false;
             result.message = "Chrome сейчас запущен. Полностью закройте все окна Chrome и повторите.";
             return result;
         }
@@ -606,6 +947,7 @@ namespace AutoPiPHelper
             result.profiles = status.profiles;
             result.rollbackAvailable = status.rollbackAvailable;
             result.chromeRunning = status.chromeRunning;
+            result.chromeBackground = status.chromeBackground;
         }
 
         private void PopulateProfiles(SetupResult result)

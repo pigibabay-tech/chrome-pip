@@ -18,18 +18,31 @@ namespace AutoPiPHelper
             if (options.ContainsKey("cli") || options.ContainsKey("command"))
                 return RunCli(options);
 
-            string localAppData = GetOption(options, "local-appdata");
+            string localAppDataOption = GetOption(options, "local-appdata");
+            string localAppData = localAppDataOption;
             if (string.IsNullOrEmpty(localAppData))
                 localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             bool skipChromeCheck = HasFlag(options, "skip-chrome-check");
             bool forceChromeRunning = HasFlag(options, "force-chrome-running");
             string chromeRunningFile = GetOption(options, "chrome-running-file");
+            int backgroundTestPid = GetIntOption(options, "background-test-pid");
+            bool allowBackgroundClose = backgroundTestPid > 0
+                || (string.IsNullOrEmpty(localAppDataOption)
+                    && !skipChromeCheck
+                    && !forceChromeRunning
+                    && string.IsNullOrEmpty(chromeRunningFile));
 
             try
             {
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                HelperService service = new HelperService(localAppData, skipChromeCheck, forceChromeRunning, chromeRunningFile);
+                HelperService service = new HelperService(
+                    localAppData,
+                    skipChromeCheck,
+                    forceChromeRunning,
+                    chromeRunningFile,
+                    allowBackgroundClose,
+                    backgroundTestPid);
                 Application.Run(new MainForm(service));
                 return 0;
             }
@@ -50,20 +63,32 @@ namespace AutoPiPHelper
 
         private static int RunCli(Dictionary<string, string> options)
         {
-            string localAppData = GetOption(options, "local-appdata");
+            string localAppDataOption = GetOption(options, "local-appdata");
+            string localAppData = localAppDataOption;
             if (string.IsNullOrEmpty(localAppData))
                 localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             string resultPath = GetOption(options, "result");
             string command = (GetOption(options, "command") ?? "status").ToLowerInvariant();
+            bool skipChromeCheck = HasFlag(options, "skip-chrome-check");
+            bool forceChromeRunning = HasFlag(options, "force-chrome-running");
+            string chromeRunningFile = GetOption(options, "chrome-running-file");
+            int backgroundTestPid = GetIntOption(options, "background-test-pid");
+            bool allowBackgroundClose = backgroundTestPid > 0
+                || (string.IsNullOrEmpty(localAppDataOption)
+                    && !skipChromeCheck
+                    && !forceChromeRunning
+                    && string.IsNullOrEmpty(chromeRunningFile));
 
             SetupResult result;
             try
             {
                 HelperService service = new HelperService(
                     localAppData,
-                    HasFlag(options, "skip-chrome-check"),
-                    HasFlag(options, "force-chrome-running"),
-                    GetOption(options, "chrome-running-file"));
+                    skipChromeCheck,
+                    forceChromeRunning,
+                    chromeRunningFile,
+                    allowBackgroundClose,
+                    backgroundTestPid);
                 if (command == "status")
                     result = service.GetStatus("status");
                 else if (command == "apply")
@@ -158,6 +183,15 @@ namespace AutoPiPHelper
             string value;
             if (!options.TryGetValue(key, out value)) return false;
             return string.Equals(value, "true", StringComparison.OrdinalIgnoreCase) || value == "1";
+        }
+
+        private static int GetIntOption(Dictionary<string, string> options, string key)
+        {
+            string value = GetOption(options, key);
+            int number;
+            if (!string.IsNullOrEmpty(value) && int.TryParse(value, out number) && number > 0)
+                return number;
+            return 0;
         }
     }
 }
