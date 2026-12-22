@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Auto PiP — настройки</title>
+    <link rel="stylesheet" href="ui.css" />
+  </head>
+  <body class="options">
+    <h1>Auto PiP</h1>
+    <p class="lead">Автоматическая картинка в картинке при переходе на другую вкладку.</p>
+
+    <div class="block">
+      <label class="row">
+        <input type="checkbox" id="enabled" />
+        <span>
+          <span class="label-main">Авто-PiP при смене вкладки</span>
+          <span class="hint">
+            Когда видео играет, а ты переходишь на другую вкладку, оно всплывает в отдельном окне.
+            Вернулся на вкладку — видео возвращается на место. Открытое кнопкой ⧉ окно остаётся, пока его не закроешь.
+          </span>
+        </span>
+      </label>
+      <label class="row">
+        <input type="checkbox" id="hoverButton" />
+        <span>
+          <span class="label-main">Кнопка ⧉ на видео</span>
+          <span class="hint">
+            При наведении мыши на видео в правом верхнем углу появляется кнопка ручного запуска PiP.
+            Работает и на паузе, и на сайтах без авто-PiP, и даже если галочка авто-PiP снята.
+          </span>
+        </span>
+      </label>
+    </div>
+
+    <div class="block">
+      <span class="label-main">Окно PiP</span>
+      <div class="modes">
+        <label class="row">
+          <input type="radio" name="mode" id="modeCustom" value="custom" />
+          <span>
+            <span class="label-main">Свой плеер</span>
+            <span class="hint">
+              Окно с кнопками: play/pause, −10/+10 с, перемотка, громкость, скорость, полный экран,
+              назад на вкладку, закрыть. Размер окна запоминается.
+            </span>
+          </span>
+        </label>
+        <label class="row">
+          <input type="radio" name="mode" id="modeNative" value="native" />
+          <span>
+            <span class="label-main">Стандартное окно Chrome</span>
+            <span class="hint">
+              Обычное окно PiP браузера. Его можно перетаскивать за любую часть окна.
+            </span>
+          </span>
+        </label>
+      </div>
+    </div>
+
+    <p class="note">
+      <strong>Если авто-PiP не срабатывает на сайте.</strong> Chrome сам решает, можно ли включить
+      автопереход для сайта. Обычно он один раз спрашивает разрешение «Автоматический переход в
+      картинку в картинку» — нажмите «Разрешить». Разрешение можно проверить в настройках сайта:
+      значок слева от адреса → «Настройки сайта».
+    </p>
+
+    <p class="note">
+      <strong>Если видео внутри чужого iframe.</strong> Авто-PiP Chrome работает только с видео в
+      основном фрейме страницы, и расширение тоже. Для таких плееров используй стандартную кнопку
+      PiP самого Chrome.
+    </p>
+
+    <div class="block">
+      <span class="label-main">Управление в своём окне PiP</span>
+      <div class="keys">
+        <span><code>Пробел</code> / <code>K</code></span><span>пауза и плей</span>
+        <span><code>←</code> / <code>→</code></span><span>назад / вперёд на 5 с (с Shift — 10 с)</span>
+        <span><code>↑</code> / <code>↓</code></span><span>громкость</span>
+        <span><code>M</code></span><span>выключить / включить звук</span>
+        <span><code>,</code> / <code>.</code></span><span>скорость 0.5× – 3×</span>
+        <span><code>F</code> / двойной клик</span><span>вернуться на вкладку и открыть полный экран</span>
+      </div>
+    </div>
+
+    <p class="hint">Работает в Chrome 136 и новее. Флаги в <code>chrome://flags</code> включать не нужно.</p>
+
+    <script src="settings.js"></script>
+  </body>
+</html>

@@ -1,0 +1,9 @@
+# Локальные файлы проекта (не коммитим)
+AGENTS.md
+HANDOFF.md
+dist/
+*.zip
+*.crx
+*.pem
+node_modules/
+test-output/

@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Auto PiP</title>
+    <link rel="stylesheet" href="ui.css" />
+  </head>
+  <body>
+    <h1>Auto PiP</h1>
+    <p class="lead">Авто-PiP при переходе на другую вкладку.</p>
+
+    <div class="block">
+      <label class="row">
+        <input type="checkbox" id="enabled" />
+        <span>
+          <span class="label-main">Авто-PiP при смене вкладки</span>
+          <span class="hint">Видео само всплывает, когда уходишь с вкладки, и возвращается при возврате.</span>
+        </span>
+      </label>
+      <label class="row">
+        <input type="checkbox" id="hoverButton" />
+        <span>
+          <span class="label-main">Кнопка ⧉ на видео</span>
+          <span class="hint">Появляется при наведении на видео — можно открыть PiP вручную, даже на паузе и при выключенном авто-PiP.</span>
+        </span>
+      </label>
+    </div>
+
+    <div class="block">
+      <span class="label-main">Окно PiP</span>
+      <div class="modes">
+        <label class="row">
+          <input type="radio" name="mode" id="modeCustom" value="custom" />
+          <span>
+            <span class="label-main">Свой плеер</span>
+            <span class="hint">Кнопки play/pause, ±10 с, перемотка, звук, скорость, полный экран.</span>
+          </span>
+        </label>
+        <label class="row">
+          <input type="radio" name="mode" id="modeNative" value="native" />
+          <span>
+            <span class="label-main">Стандартное окно Chrome</span>
+            <span class="hint">Простое окно браузера без своих кнопок.</span>
+          </span>
+        </label>
+      </div>
+    </div>
+
+    <p class="note hint">
+      Chrome может один раз спросить разрешение «Автоматический переход в картинку в картинку» для сайта —
+      нажмите «Разрешить».
+    </p>
+
+    <button class="link" id="openOptions" type="button">Все настройки и подсказки</button>
+
+    <script src="settings.js"></script>
+  </body>
+</html>
